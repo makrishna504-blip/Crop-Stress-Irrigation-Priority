@@ -1,5 +1,5 @@
-// Same-origin API when the frontend is served by FastAPI.
-const API_URL = window.CROP_STRESS_API_URL || "";
+// Render backend API
+const API_URL = "https://crop-stress-irrigation-priority.onrender.com";
 
 // ======================================================
 // SMARTFARM PRO - COMPLETE FRONTEND SCRIPT
