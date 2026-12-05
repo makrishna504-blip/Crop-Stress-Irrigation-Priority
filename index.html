@@ -1,0 +1,696 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+
+    <title>Crop Stress Monitor</title>
+
+    <link rel="stylesheet" href="style.css">
+</head>
+
+<body>
+
+<div class="app-container">
+
+    <!-- SIDEBAR -->
+    <aside class="sidebar">
+
+        <div class="logo">
+            <span class="logo-icon">🌱</span>
+            <div>
+                <h2>Crop Monitor</h2>
+                <small>Risk Intelligence</small>
+            </div>
+        </div>
+
+        <nav>
+            <a href="#" class="nav-link active" data-page="dashboard">
+                <span>⌂</span> Dashboard
+            </a>
+
+            <a href="#" class="nav-link" data-page="prediction">
+                <span>🌾</span> Crop Prediction
+            </a>
+
+            <a href="#" class="nav-link" data-page="history">
+                <span>📋</span> Prediction History
+            </a>
+
+            <a href="#" class="nav-link" data-page="analysis">
+            <span>📊</span> Analysis
+            </a>
+
+            <a href="#" class="nav-link" data-page="officer">
+                <span>🧑‍💼</span> Insurance Officer
+            </a>
+
+            <a href="#" class="nav-link" data-page="weather">
+                <span>🌦️</span> Weather
+            </a>
+        </nav>
+
+        <div class="sidebar-bottom">
+            <p>Crop Stress Monitoring System</p>
+            <small>Machine Learning Based</small>
+        </div>
+
+    </aside>
+
+
+    <!-- MAIN CONTENT -->
+    <main class="main-content">
+
+        <!-- TOP BAR -->
+        <header class="topbar">
+
+            <div>
+                <h1 id="page-title">Dashboard</h1>
+                <p id="page-description">
+                    Monitor crop conditions and irrigation priorities
+                </p>
+            </div>
+
+            <div class="user-profile">
+                <div class="profile-icon">IO</div>
+                <div>
+                    <strong>Insurance Officer</strong>
+                    <small>Field Monitoring</small>
+                </div>
+            </div>
+
+        </header>
+
+
+        <!-- DASHBOARD PAGE -->
+        <section id="dashboard-page" class="page active">
+
+            <div class="welcome-card">
+
+                <div>
+                    <h2>Crop Stress Monitoring</h2>
+
+                    <p>
+                        Analyze field conditions and identify crops
+                        that require immediate attention.
+                    </p>
+
+                    <button class="primary-button"
+                            onclick="showPage('prediction')">
+                        Start New Prediction →
+                    </button>
+                </div>
+
+                <div class="welcome-icon">🌿</div>
+
+            </div>
+
+
+            <div class="dashboard-grid">
+
+                <div class="info-card">
+                    <span class="card-icon">🌾</span>
+                    <h3>Total Predictions</h3>
+                    <p class="card-value" id="total-predictions">0</p>
+                    <small>Recorded assessments</small>
+                </div>
+
+                <div class="info-card">
+                    <span class="card-icon">⚠️</span>
+                    <h3>High Risk Fields</h3>
+                    <p class="card-value" id="high-risk-count">0</p>
+                    <small>Require attention</small>
+                </div>
+
+                <div class="info-card">
+                    <span class="card-icon">💧</span>
+                    <h3>Irrigation Priority</h3>
+                    <p class="card-value" id="irrigation-count-total">0</p>
+                    <small>Fields requiring irrigation</small>
+                </div>
+
+            </div>
+
+
+            
+        </section>
+
+
+        <!-- PREDICTION PAGE -->
+        <section id="prediction-page" class="page">
+
+            <div class="section-card">
+
+                <div class="section-header">
+                    <div>
+                        <h2>Field Assessment</h2>
+                        <p>
+                            Enter field information to analyze crop stress.
+                        </p>
+                    </div>
+                </div>
+
+
+                <form id="prediction-form">
+
+                    <div class="form-grid">
+
+                        <div class="form-group">
+                            <label for="village">Village Name *</label>
+
+                            <input type="text"
+                                   id="village"
+                                   name="village"
+                                   placeholder="Enter village name"
+                                   required>
+                        </div>
+
+
+                        <div class="form-group">
+                            <label for="district">District *</label>
+
+                            <input type="text"
+                                   id="district"
+                                   name="district"
+                                   placeholder="Enter district"
+                                   required>
+                        </div>
+
+
+                        <div class="form-group">
+                            <label for="state">State *</label>
+
+                            <input type="text"
+                                   id="state"
+                                   name="state"
+                                   value="Telangana"
+                                   required>
+                        </div>
+
+
+                        <div class="form-group">
+                            <label for="crop">Crop Type *</label>
+
+                            <select id="crop" name="crop" required>
+
+                                <option value="">Select crop</option>
+                                <option value="Rice">Rice (Paddy)</option>
+                                <option value="Bengal Gram">Bengal Gram</option>
+                                <option value="Chillies">Chillies</option>
+                                <option value="Red Gram">Red Gram</option>
+                                <option value="Cotton">Cotton</option>
+                                <option value="Maize">Maize</option>
+                                <option value="Groundnut">Groundnut</option>
+
+                            </select>
+                        </div>
+
+
+                        <div class="form-group">
+                            <label for="growth-stage">Growth Stage *</label>
+
+                            <select id="growth-stage"
+                                    name="growth_stage"
+                                    required>
+
+                                <option value="">Select growth stage</option>
+                                <option value="Germination">Germination</option>
+                                <option value="Vegetative">Vegetative</option>
+                                <option value="Flowering">Flowering</option>
+                                <option value="Fruiting">Fruiting</option>
+                                <option value="Maturity">Maturity</option>
+
+                            </select>
+                        </div>
+
+
+                        <div class="form-group">
+                            <label for="season">Season *</label>
+
+                            <select id="season" name="season" required>
+
+                                <option value="">Select season</option>
+                                <option value="Kharif">Kharif</option>
+                                <option value="Rabi">Rabi</option>
+                                
+
+                            </select>
+                        </div>
+
+
+                        <div class="form-group">
+                            <label for="soil-moisture">
+                                Soil Moisture (%)
+                            </label>
+
+                            <input type="number"
+                                   id="soil-moisture"
+                                   name="soil_moisture"
+                                   min="0"
+                                   max="100"
+                                   placeholder="Optional">
+                        </div>
+
+
+                        <div class="form-group">
+                            <label for="field-id">Field ID</label>
+
+                            <input type="text"
+                                   id="field-id"
+                                   name="field_id"
+                                   placeholder="Optional field identifier">
+                        </div>
+
+                        <!-- Additional farm and irrigation details -->
+                        <div class="form-group">
+                            <label for="previous-crop">Previous Crop</label>
+                            <select id="previous-crop" name="previous_crop">
+                                <option value="">Select previous crop</option>
+                                <option value="Lentil">Lentil</option><option value="Maize">Maize</option>
+                                <option value="Mustard">Mustard</option><option value="Onion">Onion</option>
+                                <option value="Pea">Pea</option><option value="Rice">Rice</option>
+                                <option value="Sorghum">Sorghum</option><option value="Soybean">Soybean</option>
+                                <option value="Tomato">Tomato</option><option value="Wheat">Wheat</option>
+                            </select>
+                        </div>
+
+                        <div class="form-group">
+                            <label for="next-crop">Next Crop (Planned)</label>
+                            <select id="next-crop" name="next_crop">
+                                <option value="">Select planned next crop</option>
+                                <option value="Lentil">Lentil</option><option value="Maize">Maize</option>
+                                <option value="Mustard">Mustard</option><option value="Onion">Onion</option>
+                                <option value="Pea">Pea</option><option value="Rice">Rice</option>
+                                <option value="Sorghum">Sorghum</option><option value="Soybean">Soybean</option>
+                                <option value="Tomato">Tomato</option><option value="Wheat">Wheat</option>
+                            </select>
+                        </div>
+
+                        <div class="form-group">
+                            <label for="irrigation-type">Irrigation Type</label>
+                            <select id="irrigation-type" name="irrigation_type">
+                                <option value="">Select type</option>
+                                <option value="Drip">Drip</option>
+                                <option value="Sprinkler">Sprinkler</option>
+                                <option value="Flood">Flood</option>
+                                <option value="Surface">Surface</option>
+                            </select>
+                        </div>
+
+                        <div class="form-group">
+                            <label for="irrigation-source">Irrigation Source</label>
+                            <select id="irrigation-source" name="irrigation_source">
+                                <option value="">Select source</option>
+                                <option value="Canal">Canal</option>
+                                <option value="Groundwater">Groundwater (Borewell)</option>
+                                <option value="Rainfed">Rainfed</option>
+                                <option value="Tubewell">Tubewell</option>
+                                <option value="Well">Well</option>
+                            </select>
+                        </div>
+
+                        <div class="form-group">
+                            <label for="irrigation-count">Number of Irrigations</label>
+                            <input type="number" id="irrigation-count" name="irrigation_count"
+                                   min="0" step="1" placeholder="e.g. 3">
+                        </div>
+
+                        <div class="form-group">
+                            <label for="water-coverage">Water Coverage (%)</label>
+                            <input type="number" id="water-coverage" name="water_coverage"
+                                   min="0" max="100" step="any" placeholder="0 to 100">
+                        </div>
+
+                        <div class="form-group">
+                            <label for="farm-area">Farm Area (acres) — saved for records</label>
+                            <input type="number" id="farm-area" name="farm_area"
+                                   min="0" step="any" placeholder="e.g. 2.5">
+                        </div>
+
+                    </div>
+
+
+                    <!-- WEATHER INFORMATION -->
+                    <div class="weather-section">
+
+                        <h3>🌤 Automatic Weather Data</h3>
+
+                        <p>
+                            Weather information will be collected
+                            automatically based on the village location.
+                        </p>
+
+                        <div class="weather-grid">
+
+                            <div class="weather-item">
+                                <span>🌡️</span>
+                                <div>
+                                    <small>Temperature</small>
+                                    <strong id="temperature">-- °C</strong>
+                                </div>
+                            </div>
+
+                            <div class="weather-item">
+                                <span>💧</span>
+                                <div>
+                                    <small>Humidity</small>
+                                    <strong id="humidity">-- %</strong>
+                                </div>
+                            </div>
+
+                            <div class="weather-item">
+                                <span>🌧️</span>
+                                <div>
+                                    <small>Rainfall</small>
+                                    <strong id="rainfall">-- mm</strong>
+                                </div>
+                            </div>
+
+                        </div>
+
+                        <p id="weather-status" class="weather-status">
+                            Weather data will be loaded during prediction.
+                        </p>
+
+                    </div>
+
+
+                    <button type="submit"
+                            id="predict-button"
+                            class="primary-button full-button">
+
+                        Analyze Crop Stress
+
+                    </button>
+
+                </form>
+
+            </div>
+
+
+            <!-- PREDICTION RESULT -->
+            <div id="result-section" class="section-card hidden">
+
+                <div class="section-header">
+                    <h2>Prediction Result</h2>
+                </div>
+
+                <div class="result-grid">
+
+                    <div class="result-box">
+                        <small>Stress Risk</small>
+                        <h2 id="result-risk">--</h2>
+                    </div>
+
+                    <div class="result-box">
+                        <small>Irrigation Priority</small>
+                        <h2 id="result-priority">--</h2>
+                    </div>
+
+                    <div class="result-box">
+                        <small>Insurance Risk Score</small>
+                        <h2 id="insurance-risk-score">--</h2>
+                    </div>
+
+                </div>
+
+
+                <div class="recommendation-box">
+
+                    <h3>💡 Recommendation</h3>
+
+                    <p id="result-recommendation">
+                        Recommendation will appear here.
+                    </p>
+
+                </div>
+
+            </div>
+
+        </section>
+
+
+        <!-- HISTORY PAGE -->
+        <section id="history-page" class="page">
+
+            <div class="section-card">
+
+                <div class="section-header">
+
+                    <div>
+                        <h2>Prediction History</h2>
+                        <p>Previously analyzed fields</p>
+                    </div>
+
+                    <button class="secondary-button"
+                            onclick="loadHistory()">
+                        Refresh
+                    </button>
+
+                </div>
+
+
+                <div class="table-container">
+
+                    <table>
+
+                        <thead>
+                            <tr>
+                                <th>Date</th>
+                                <th>Village</th>
+                                <th>Crop</th>
+                                <th>Condition</th>
+                                <th>Risk</th>
+                                <th>Priority</th>
+                            </tr>
+                        </thead>
+
+                        <tbody id="history-table">
+
+                            <tr>
+                                <td colspan="6" class="empty-message">
+                                    Loading prediction history...
+                                </td>
+                            </tr>
+
+                        </tbody>
+
+                    </table>
+
+                </div>
+
+            </div>
+
+        </section>
+
+        <!-- ANALYSIS PAGE -->
+        <section id="analysis-page" class="page">
+
+            <div class="section-card">
+                <div class="section-header">
+                    <div>
+                        <h2>Crop Stress Analysis</h2>
+                        <p>Understand crop risk and irrigation requirements</p>
+                    </div>
+                </div>
+
+                <div class="dashboard-grid">
+
+                <div class="info-card">
+                        <span class="card-icon">📊</span>
+                        <h3>Total Analyzed Fields</h3>
+                        <p class="card-value" id="analysis-total">0</p>
+                </div>
+
+                <div class="info-card">
+                    <span class="card-icon">⚠️</span>
+                    <h3>High Risk</h3>
+                    <p class="card-value" id="analysis-high">0</p>
+                </div>
+
+                <div class="info-card">
+                    <span class="card-icon">💧</span>
+                    <h3>Irrigation Required</h3>
+                    <p class="card-value" id="analysis-irrigation">0</p>
+                </div>
+
+        </div>
+
+            <div class="section-card">
+                <h2>Risk Distribution</h2>
+                <p>Number of recorded fields by risk category</p>
+
+                <canvas id="risk-chart" height="120"></canvas>
+            </div>
+
+            <div class="section-card">
+                <h2>Crop Analysis</h2>
+                <p>Recorded crop stress assessments</p>
+
+                <div class="table-container">
+                    <table>
+                        <thead>
+                            <tr>
+                                <th>Priority Order</th>
+                                <th>Village / Place</th>
+                                <th>Crop</th>
+                                <th>Risk Score</th>
+                                <th>Visit Status</th>
+                            </tr>
+                        </thead>
+
+                        <tbody id="crop-analysis-table">
+                            <tr>
+                            <td colspan="5" class="empty-message">
+                                Loading analysis...
+                            </td>
+                            </tr>
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+
+        </div>
+
+        </section>
+
+
+        <!-- INSURANCE OFFICER PAGE -->
+        <section id="officer-page" class="page">
+
+        <div class="welcome-card">
+            <div>
+                <h2>Insurance Officer</h2>
+
+                <p>
+                    Review crop stress assessments, understand field risks,
+                    and provide useful guidance to farmers.
+                </p>
+            </div>
+
+            <div class="welcome-icon">🧑‍💼</div>
+        </div>
+
+        <div class="section-card">
+
+            <h2>Role of the Insurance Officer</h2>
+
+            <p>
+                The Insurance Officer reviews crop condition predictions,
+                identifies high-risk agricultural fields, and helps farmers
+                understand possible crop damage and irrigation priorities.
+            </p>
+
+            <br>
+
+            <ul>
+                <li>Review crop stress and risk assessment results.</li>
+                <li>Identify fields requiring immediate attention.</li>
+                <li>Provide crop-specific suggestions to farmers.</li>
+                <li>Support agricultural insurance assessment.</li>
+                <li>Use prediction history for field monitoring.</li>
+            </ul>
+
+        </div>
+
+        <div class="section-card">
+
+            <h2>Farmer Suggestions</h2>
+
+            <p>
+                Suggestions are generated from the latest crop prediction.
+            </p>
+
+            <div id="officer-suggestions"
+                class="recommendation-box">
+
+                <h3>🌱 Agricultural Guidance</h3>
+
+                <p>
+                    Complete a crop prediction to receive
+                    suggestions for the farmer.
+                </p>
+
+            </div>
+
+        </div>
+
+        </section>
+
+
+        <!-- WEATHER PAGE -->
+<section id="weather-page" class="page">
+
+    <div class="welcome-card">
+        <div>
+            <h2>Weather Monitoring</h2>
+
+            <p>
+                Monitor weather conditions that may influence
+                crop stress and irrigation planning.
+            </p>
+        </div>
+
+        <div class="welcome-icon">🌦️</div>
+    </div>
+
+    <div class="section-card">
+
+        <h2>Latest Weather Information</h2>
+
+        <p>
+            Weather information is collected by the backend
+            during crop prediction.
+        </p>
+
+        <div class="weather-grid">
+
+            <div class="weather-item">
+                <span>🌡️</span>
+                <div>
+                    <small>Temperature</small>
+                    <strong id="weather-page-temperature">-- °C</strong>
+                </div>
+            </div>
+
+            <div class="weather-item">
+                <span>💧</span>
+                <div>
+                    <small>Humidity</small>
+                    <strong id="weather-page-humidity">-- %</strong>
+                </div>
+            </div>
+
+            <div class="weather-item">
+                <span>🌧️</span>
+                <div>
+                    <small>Rainfall</small>
+                    <strong id="weather-page-rainfall">-- mm</strong>
+                </div>
+            </div>
+
+        </div>
+
+        <div class="recommendation-box">
+            <h3>Weather and Irrigation</h3>
+
+            <p>
+                Farmers should consider soil moisture, rainfall,
+                crop growth stage, and irrigation availability
+                before deciding irrigation requirements.
+            </p>
+        </div>
+
+    </div>
+
+</section>
+
+    </main>
+
+</div>
+
+
+<script src="script.js"></script>
+
+</body>
+</html>

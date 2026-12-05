@@ -1,284 +1,552 @@
-
-import os
 import json
+import os
 from pathlib import Path
+from typing import Any
 
-import pandas as pd
 import joblib
-
+import mysql.connector
+import numpy as np
+import pandas as pd
+import requests
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
 
+import os
+from pathlib import Path
+from dotenv import load_dotenv
+
+env_path = Path(__file__).resolve().parent / "direct.env"
+load_dotenv(dotenv_path=env_path, override=True)
+print("DB HOST:", os.getenv("DB_HOST"))
+print("DB USER:", os.getenv("DB_USER"))
+print("DB PASSWORD LOADED:", bool(os.getenv("DB_PASSWORD")))
+print("DB NAME:", os.getenv("DB_NAME"))
+
+
+BASE_DIR = Path(__file__).resolve().parent
+MODEL_PATH = BASE_DIR / "crop_stress_model.pkl"
+DATASET_PATH = BASE_DIR / "final_crop_stress_dataset.csv"
+
+# Load the same trained model and exact feature order used during training.
+model_data = joblib.load(MODEL_PATH)
+model = model_data["model"]
+FEATURES = model_data["features"]
 
 app = FastAPI(
     title="Crop Stress and Irrigation Priority API",
-    description="Crop health prediction API",
-    version="1.0"
+    description="API for crop condition prediction and insurance risk monitoring",
+    version="2.0"
 )
 
-# Allow your local frontend to communicate with this API
+# Allows a separately hosted frontend during development.
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[
-        "http://127.0.0.1:5500",
-        "http://localhost:5500"
-    ],
-    allow_credentials=True,
+    allow_origins=os.getenv("FRONTEND_ORIGINS", "*").split(","),
+    allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],
 )
 
-# Load the trained ML model
-BASE_DIR = Path(__file__).resolve().parent
+# Build a representative input row from the same dataset used to train the model.
+# This supplies fields not currently requested in the frontend form.
+def make_default_model_input() -> pd.DataFrame:
+    df = pd.read_csv(DATASET_PATH)
+    df.columns = df.columns.str.strip()
+    df["SDate"] = pd.to_datetime(df["SDate"], errors="coerce", dayfirst=True)
+    df["HDate"] = pd.to_datetime(df["HDate"], errors="coerce", dayfirst=True)
+    df["crop_duration_days"] = (df["HDate"] - df["SDate"]).dt.days
 
-model_data = joblib.load(BASE_DIR / "crop_stress_model.pkl")
+    x = df.drop(
+        columns=[
+            "category", "FarmID", "SDate", "HDate", "State", "District",
+            "Sub-District", "CropCoveredArea", "CHeight", "ExpYield",
+            "longitude", "latitude", "season_weather_days"
+        ],
+        errors="ignore"
+    )
+    x = pd.get_dummies(x)
+    x = x.reindex(columns=FEATURES, fill_value=0)
+    x = x.apply(pd.to_numeric, errors="coerce")
+    x = x.fillna(x.median()).fillna(0)
+    return pd.DataFrame([x.median()], columns=FEATURES)
 
-best_model = model_data["model"]
-features = model_data["features"]
+DEFAULT_INPUT = make_default_model_input()
 
-
-# MySQL is optional.
-# Render will not use localhost as a database server.
-def get_db_connection():
-    db_host = os.getenv("DB_HOST")
-
-    if not db_host:
-        return None
-
-    import mysql.connector
-
-    return mysql.connector.connect(
-        host=db_host,
-        user=os.getenv("DB_USER", "root"),
-        password=os.getenv("DB_PASSWORD", ""),
-        database=os.getenv("DB_NAME", "crop_stress_db"),
+def db_connection():
+    connection = mysql.connector.connect(
+        host=os.getenv("DB_HOST", "127.0.0.1"),
         port=int(os.getenv("DB_PORT", "3306")),
+        user=os.getenv("DB_USER"),
+        password=os.getenv("DB_PASSWORD"),
+        database=os.getenv("DB_NAME"),
         connection_timeout=10
     )
+    return connection
 
-
-@app.get("/")
-def home():
-    return {
-        "message": "Crop Stress API is running successfully"
+def ensure_database_table():
+    """Create the prediction history table if it does not exist."""
+    connection = db_connection()
+    cursor = connection.cursor()
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS prediction_records (
+            id INT AUTO_INCREMENT PRIMARY KEY,
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+            village VARCHAR(150),
+            district VARCHAR(150),
+            state VARCHAR(150),
+            field_id VARCHAR(100),
+            crop VARCHAR(100),
+            growth_stage VARCHAR(100),
+            season VARCHAR(50),
+            soil_moisture FLOAT NULL,
+            previous_crop VARCHAR(100),
+            next_crop VARCHAR(100),
+            irrigation_type VARCHAR(50),
+            irrigation_source VARCHAR(50),
+            irrigation_count INT NULL,
+            water_coverage FLOAT NULL,
+            farm_area FLOAT NULL,
+            model_inputs LONGTEXT,
+            weather_data LONGTEXT,
+            crop_condition VARCHAR(50),
+            confidence_percent FLOAT,
+            risk_score FLOAT,
+            risk_level VARCHAR(30),
+            irrigation_priority VARCHAR(30),
+            visit_status VARCHAR(30) NOT NULL DEFAULT 'Pending',
+            insurance_risk_score FLOAT,
+            class_probabilities LONGTEXT,
+            recommendation TEXT
+        )
+    """)
+    # Add the new optional columns to an existing table without deleting old records.
+    new_columns = {
+        "previous_crop": "VARCHAR(100) NULL",
+        "next_crop": "VARCHAR(100) NULL",
+        "irrigation_type": "VARCHAR(50) NULL",
+        "irrigation_source": "VARCHAR(50) NULL",
+        "irrigation_count": "INT NULL",
+        "water_coverage": "FLOAT NULL",
+        "farm_area": "FLOAT NULL",
+        "visit_status": "VARCHAR(30) NOT NULL DEFAULT 'Pending'"
     }
+    for column_name, column_type in new_columns.items():
+        try:
+            cursor.execute(
+                f"ALTER TABLE prediction_records ADD COLUMN {column_name} {column_type}"
+            )
+        except mysql.connector.Error as error:
+            # MySQL error 1060 means this column already exists.
+            if error.errno != 1060:
+                raise
+    connection.commit()
+    cursor.close()
+    connection.close()
 
+@app.on_event("startup")
+def startup():
+    # The API can still predict if MySQL is not configured yet.
+    try:
+        ensure_database_table()
+        print("MySQL connected; prediction_records table is ready.")
+    except Exception as exc:
+        print("MySQL is not ready. Predictions will work, but history will not save:", exc)
+
+@app.get("/", include_in_schema=False)
+def frontend():
+    return FileResponse(BASE_DIR / "index.html")
 
 @app.get("/health")
 def health():
-    return {
-        "status": "healthy",
-        "model_loaded": True
-    }
+    return {"status": "healthy", "model_loaded": model is not None, "feature_count": len(FEATURES)}
 
+def get_weather_for_village(village: str, district: str = "", state: str = "") -> dict[str, Any]:
+    """Find an Indian village and retrieve recent weather from Open-Meteo."""
+    search_name = ", ".join(part for part in [village, district, state, "India"] if part)
+    try:
+        geo_response = requests.get(
+            "https://geocoding-api.open-meteo.com/v1/search",
+            params={"name": search_name, "count": 10, "language": "en", "format": "json"},
+            timeout=15
+        )
+        geo_response.raise_for_status()
+        results = geo_response.json().get("results", [])
+        if not results:
+            # Retry with just village name if the full query returns no match.
+            geo_response = requests.get(
+                "https://geocoding-api.open-meteo.com/v1/search",
+                params={"name": village, "count": 10, "language": "en", "format": "json"},
+                timeout=15
+            )
+            geo_response.raise_for_status()
+            results = geo_response.json().get("results", [])
+
+        indian_results = [p for p in results if p.get("country_code") == "IN"]
+        candidates = indian_results or results
+        if state:
+            state_matches = [p for p in candidates if state.lower() in str(p.get("admin1", "")).lower()]
+            if state_matches:
+                candidates = state_matches
+        if district:
+            district_matches = [p for p in candidates if district.lower() in str(p.get("admin2", "")).lower()]
+            if district_matches:
+                candidates = district_matches
+        if not candidates:
+            raise HTTPException(status_code=404, detail="Village not found. Check village, district and state.")
+
+        place = candidates[0]
+        weather_response = requests.get(
+            "https://api.open-meteo.com/v1/forecast",
+            params={
+                "latitude": place["latitude"],
+                "longitude": place["longitude"],
+                "daily": [
+                    "temperature_2m_mean",
+                    "temperature_2m_max",
+                    "temperature_2m_min",
+                    "relative_humidity_2m_mean",
+                    "precipitation_sum",
+                    "soil_moisture_0_to_7cm_mean",
+                    "soil_moisture_7_to_28cm_mean",
+                    "et0_fao_evapotranspiration"
+                ],
+                "past_days": 7,
+                "forecast_days": 1,
+                "timezone": "auto"
+            },
+            timeout=20
+        )
+        weather_response.raise_for_status()
+        weather = weather_response.json()
+        daily = weather.get("daily", {})
+
+        def average(key):
+            values = [float(v) for v in daily.get(key, []) if v is not None]
+            return float(np.mean(values)) if values else None
+
+        def total(key):
+            values = [float(v) for v in daily.get(key, []) if v is not None]
+            return float(np.sum(values)) if values else None
+
+        return {
+            "location": {
+                "name": place.get("name", village),
+                "district": place.get("admin2", district),
+                "state": place.get("admin1", state),
+                "country": place.get("country", "India"),
+                "latitude": place["latitude"],
+                "longitude": place["longitude"],
+                "timezone": weather.get("timezone")
+            },
+            "daily": daily,
+            "summary": {
+                "temperature_mean": average("temperature_2m_mean"),
+                "temperature_max": max([v for v in daily.get("temperature_2m_max", []) if v is not None], default=None),
+                "temperature_min": min([v for v in daily.get("temperature_2m_min", []) if v is not None], default=None),
+                "humidity_mean": average("relative_humidity_2m_mean"),
+                "rainfall_total": total("precipitation_sum"),
+                "soil_moisture_top": average("soil_moisture_0_to_7cm_mean"),
+                "soil_moisture_deep": average("soil_moisture_7_to_28cm_mean"),
+                "et0_total": total("et0_fao_evapotranspiration")
+            },
+            "source": "Open-Meteo",
+            "period_note": "Weather summary uses the recent 7 days plus the available forecast day; it is a recent-weather proxy, not a full-season observation."
+        }
+    except HTTPException:
+        raise
+    except requests.RequestException as exc:
+        raise HTTPException(status_code=502, detail=f"Weather service could not be reached: {exc}")
+
+@app.get("/weather/{village}")
+def weather_endpoint(village: str, district: str = "", state: str = ""):
+    return get_weather_for_village(village, district, state)
+
+def set_one_hot_value(row: pd.DataFrame, column_prefix: str, value: Any) -> None:
+    """Set a one-hot encoded category using the exact training feature names."""
+    if value is None or str(value).strip() == "":
+        return
+    selected = str(value).strip()
+    matching_features = [f for f in FEATURES if f.startswith(column_prefix + "_")]
+    if not matching_features:
+        return
+    for feature in matching_features:
+        row.loc[0, feature] = 1 if feature == f"{column_prefix}_{selected}" else 0
+
+
+def make_model_input(data: dict, weather: dict) -> pd.DataFrame:
+    row = DEFAULT_INPUT.copy()
+    summary = weather["summary"]
+
+    # Main crop: the dataset records Rice as Paddy.
+    crop = str(data.get("crop", "")).strip()
+    crop_aliases = {"rice": "Paddy", "paddy": "Paddy"}
+    model_crop = crop_aliases.get(crop.lower(), crop)
+    set_one_hot_value(row, "Crop", model_crop)
+
+    # Season is one-hot encoded in the training dataset.
+    set_one_hot_value(row, "Season", data.get("season"))
+
+    # Additional farm-history and irrigation inputs used during model training.
+    previous_crop = data.get("previous_crop")
+    next_crop = data.get("next_crop")
+    irrigation_type = data.get("irrigation_type")
+    irrigation_source = data.get("irrigation_source")
+    set_one_hot_value(row, "CLast", previous_crop)
+    set_one_hot_value(row, "CNext", next_crop)
+    set_one_hot_value(row, "IrriType", irrigation_type)
+    set_one_hot_value(row, "IrriSource", irrigation_source)
+
+    # Numeric features use the exact names from the training dataset.
+    numeric_inputs = {
+        "IrriCount": data.get("irrigation_count"),
+        "WaterCov": data.get("water_coverage")
+    }
+    for feature, value in numeric_inputs.items():
+        if feature in FEATURES and value not in (None, ""):
+            row.loc[0, feature] = float(value)
+
+    # Use live weather summary to update weather-related model features.
+    weather_map = {
+        "season_avg_temperature_c": summary.get("temperature_mean"),
+        "season_max_temperature_c": summary.get("temperature_max"),
+        "season_min_temperature_c": summary.get("temperature_min"),
+        "season_avg_humidity_percent": summary.get("humidity_mean"),
+        "season_total_rainfall_mm": summary.get("rainfall_total"),
+        "season_avg_soil_moisture_0_7cm": summary.get("soil_moisture_top"),
+        "season_avg_soil_moisture_7_28cm": summary.get("soil_moisture_deep"),
+        "season_total_et0_mm": summary.get("et0_total")
+    }
+    for feature, value in weather_map.items():
+        if feature in FEATURES and value is not None:
+            row.loc[0, feature] = value
+
+    # Officer-entered soil moisture is a percentage (0-100).
+    entered_moisture = data.get("soil_moisture")
+    if entered_moisture not in (None, ""):
+        moisture_fraction = float(entered_moisture) / 100.0
+        for feature in ["season_avg_soil_moisture_0_7cm", "season_avg_soil_moisture_7_28cm"]:
+            if feature in FEATURES:
+                row.loc[0, feature] = moisture_fraction
+
+    row = row.reindex(columns=FEATURES).apply(pd.to_numeric, errors="coerce")
+    row = row.fillna(DEFAULT_INPUT).fillna(0)
+    return row
+
+def risk_level(score: float) -> str:
+    if score <= 25:
+        return "Low"
+    if score <= 50:
+        return "Moderate"
+    if score <= 75:
+        return "High"
+    return "Critical"
+
+def save_prediction(data, weather, model_input, prediction, confidence, risk_score, level,
+                    priority, recommendation, probabilities):
+    connection = db_connection()
+    cursor = connection.cursor()
+    cursor.execute("""
+        INSERT INTO prediction_records (
+            village, district, state, field_id, crop, growth_stage, season,
+            soil_moisture, previous_crop, next_crop, irrigation_type,
+            irrigation_source, irrigation_count, water_coverage, farm_area,
+            model_inputs, weather_data, crop_condition, confidence_percent,
+            risk_score, risk_level, irrigation_priority, insurance_risk_score,
+            class_probabilities, recommendation
+        ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+    """, (
+        data.get("village"), data.get("district"), data.get("state"),
+        data.get("field_id"), data.get("crop"), data.get("growth_stage"),
+        data.get("season"), data.get("soil_moisture"),
+        data.get("previous_crop"), data.get("next_crop"),
+        data.get("irrigation_type"), data.get("irrigation_source"),
+        data.get("irrigation_count"), data.get("water_coverage"),
+        data.get("farm_area"),
+        json.dumps({"form_inputs": data, "model_features": model_input.iloc[0].to_dict()}, default=str),
+        json.dumps(weather, default=str),
+        str(prediction), confidence, risk_score, level, priority, risk_score,
+        json.dumps(probabilities), recommendation
+    ))
+    connection.commit()
+    record_id = cursor.lastrowid
+    cursor.close()
+    connection.close()
+    return record_id
 
 @app.post("/predict")
 def predict(data: dict):
-
-    # Check whether all trained model features were supplied
-    missing_features = [
-        feature for feature in features
-        if feature not in data
-    ]
-
-    if missing_features:
-        raise HTTPException(
-            status_code=422,
-            detail={
-                "message": "Missing required model features",
-                "missing_features": missing_features
-            }
-        )
+    required = ["village", "crop", "season"]
+    missing = [key for key in required if not data.get(key)]
+    if missing:
+        raise HTTPException(status_code=422, detail={"message": "Required fields are missing", "missing_fields": missing})
 
     try:
-        # Prepare input in the exact training feature order
-        input_data = pd.DataFrame(
-            [[data[feature] for feature in features]],
-            columns=features
+        weather = get_weather_for_village(
+            str(data["village"]), str(data.get("district", "")), str(data.get("state", ""))
         )
-
-        # Predict crop condition
-        prediction = best_model.predict(input_data)[0]
-
-        probabilities = best_model.predict_proba(input_data)[0]
-
-        class_probabilities = {
+        model_input = make_model_input(data, weather)
+        predicted = model.predict(model_input)[0]
+        raw_probabilities = model.predict_proba(model_input)[0]
+        probabilities = {
             str(label): round(float(probability) * 100, 2)
-            for label, probability in zip(
-                best_model.classes_,
-                probabilities
-            )
+            for label, probability in zip(model.classes_, raw_probabilities)
         }
+        confidence = round(float(max(raw_probabilities)) * 100, 2)
 
-        confidence = round(
-            float(max(probabilities)) * 100,
-            2
-        )
+        # Risk is the combined probability of non-Healthy outcomes.
+        healthy_probability = probabilities.get("Healthy", 0.0)
+        risk_score = round(100.0 - healthy_probability, 2)
+        level = risk_level(risk_score)
+        stress_probability = probabilities.get("Stressed", 0.0)
 
-    except Exception as error:
-        print("Prediction error:", error)
+        moisture = data.get("soil_moisture")
+        if moisture is not None:
+            moisture_fraction = float(moisture) / 100.0
+        else:
+            moisture_fraction = weather["summary"].get("soil_moisture_top")
 
-        raise HTTPException(
-            status_code=500,
-            detail="The ML model could not make a prediction."
-        )
+        if stress_probability >= 50 or (moisture_fraction is not None and moisture_fraction < 0.15):
+            priority = "High"
+            irrigation_recommendation = "Give this field irrigation priority and arrange a field inspection."
+        elif stress_probability >= 25 or (moisture_fraction is not None and moisture_fraction < 0.25):
+            priority = "Medium"
+            irrigation_recommendation = "Monitor soil moisture and plan irrigation if the soil continues to dry."
+        else:
+            priority = "Low"
+            irrigation_recommendation = "No immediate irrigation priority; continue regular monitoring."
 
-    # Database saving is optional.
-    # A database error must not prevent the model prediction.
-    saved_to_database = False
+        recommendation = {
+            "Low": "Continue regular crop monitoring.",
+            "Moderate": "Monitor the field and review weather and soil conditions.",
+            "High": "Prioritize field inspection and assess possible crop damage.",
+            "Critical": "Urgent field inspection is recommended for insurance risk assessment."
+        }[level] + " " + irrigation_recommendation
 
-    connection = None
-    cursor = None
-
-    try:
-        connection = get_db_connection()
-
-        if connection:
-            cursor = connection.cursor()
-
-            insert_query = """
-                INSERT INTO prediction_records (
-                    village,
-                    district,
-                    state,
-                    field_id,
-                    crop,
-                    growth_stage,
-                    season,
-                    soil_moisture,
-                    model_inputs,
-                    weather_data,
-                    crop_condition,
-                    confidence_percent,
-                    class_probabilities,
-                    recommendation
-                )
-                VALUES (
-                    %s, %s, %s, %s, %s, %s, %s,
-                    %s, %s, %s, %s, %s, %s, %s
-                )
-            """
-
-            values = (
-                data.get("village"),
-                data.get("district"),
-                data.get("state"),
-                data.get("field_id"),
-                data.get("crop"),
-                data.get("growth_stage"),
-                data.get("season"),
-                data.get("soil_moisture"),
-                json.dumps({
-                    feature: data[feature]
-                    for feature in features
-                }),
-                json.dumps(data.get("weather_data", {})),
-                str(prediction),
-                confidence,
-                json.dumps(class_probabilities),
-                data.get("recommendation")
+        record_id = None
+        database_saved = False
+        database_message = "MySQL is not configured or unavailable; prediction was not saved."
+        try:
+            record_id = save_prediction(
+                data, weather, model_input, predicted, confidence, risk_score, level,
+                priority, recommendation, probabilities
             )
-
-            cursor.execute(insert_query, values)
-            connection.commit()
-
-            saved_to_database = True
-
-    except Exception as error:
-        print("Database save error:", error)
-
-    finally:
-        if cursor:
-            cursor.close()
-
-        if connection:
-            connection.close()
-
-    # Return prediction even if database is unavailable
-    return {
-        "predicted_crop_condition": str(prediction),
-        "confidence_percent": confidence,
-        "class_probabilities": class_probabilities,
-        "saved_to_database": saved_to_database
-    }
-
-
-@app.get("/api/history")
-def get_prediction_history():
-
-    connection = None
-    cursor = None
-
-    try:
-        connection = get_db_connection()
-
-        # No cloud database configured yet
-        if connection is None:
-            return {
-                "records": [],
-                "message": "Database is not configured. History storage is unavailable."
-            }
-
-        cursor = connection.cursor(dictionary=True)
-
-        cursor.execute("""
-            SELECT
-                prediction_id,
-                village,
-                district,
-                state,
-                field_id,
-                crop,
-                growth_stage,
-                season,
-                crop_condition,
-                confidence_percent,
-                class_probabilities,
-                risk_score,
-                risk_level,
-                insurance_risk_score,
-                irrigation_priority,
-                recommendation,
-                created_at
-            FROM prediction_records
-            ORDER BY prediction_id DESC
-            LIMIT 100
-        """)
-
-        records = cursor.fetchall()
-
-        for record in records:
-            probabilities = record.get("class_probabilities")
-
-            if isinstance(probabilities, str):
-                try:
-                    record["class_probabilities"] = json.loads(
-                        probabilities
-                    )
-                except json.JSONDecodeError:
-                    record["class_probabilities"] = {}
-
-            if record.get("created_at"):
-                record["created_at"] = str(
-                    record["created_at"]
-                )
+            database_saved = True
+            database_message = "Prediction saved to MySQL."
+        except Exception as db_error:
+            database_message = f"Prediction completed, but MySQL save failed: {db_error}"
 
         return {
-            "records": records,
-            "message": "Prediction history loaded successfully."
+            "record_id": record_id,
+            "predicted_crop_condition": str(predicted),
+            "confidence_percent": confidence,
+            "class_probabilities": probabilities,
+            "risk_score": risk_score,
+            "risk_level": level,
+            "irrigation_priority": priority,
+            "insurance_risk_score": risk_score,
+            "model_features_used": {
+                name: model_input.iloc[0][name].item() if hasattr(model_input.iloc[0][name], "item") else model_input.iloc[0][name]
+                for name in ["IrriCount", "WaterCov"]
+                if name in model_input.columns
+            } | {
+                "previous_crop": data.get("previous_crop"),
+                "next_crop": data.get("next_crop"),
+                "irrigation_type": data.get("irrigation_type"),
+                "irrigation_source": data.get("irrigation_source"),
+                "farm_area_saved_only": data.get("farm_area")
+            },
+            "recommendation": recommendation,
+            "weather": weather,
+            "database_saved": database_saved,
+            "database_message": database_message
         }
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Prediction failed: {exc}")
 
-    except Exception as error:
-        print("History error:", error)
+@app.get("/api/history")
+def get_history():
+    try:
+        connection = db_connection()
+        cursor = connection.cursor(dictionary=True)
+        cursor.execute("""
+            SELECT id, created_at, village, district, state, field_id, crop,
+                   growth_stage, season, crop_condition, confidence_percent,
+                   risk_score, risk_level, irrigation_priority,
+                   visit_status, insurance_risk_score, recommendation
+            FROM prediction_records
+            ORDER BY created_at DESC
+            LIMIT 200
+        """)
+        records = cursor.fetchall()
+        cursor.close()
+        connection.close()
+        for record in records:
+            if record.get("created_at"):
+                record["created_at"] = record["created_at"].isoformat()
+        return {"records": records}
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail=f"MySQL history is unavailable: {exc}")
 
+
+
+
+
+@app.patch("/api/history/{record_id}/visit-status")
+def update_visit_status(record_id: int, data: dict):
+
+    status = data.get("visit_status")
+
+    allowed_statuses = ["Pending", "Scheduled", "Visited"]
+
+    if status not in allowed_statuses:
         raise HTTPException(
-            status_code=500,
-            detail="Could not load prediction history."
+            status_code=400,
+            detail="Invalid visit status."
         )
 
-    finally:
-        if cursor:
-            cursor.close()
+    try:
+        connection = db_connection()
+        cursor = connection.cursor()
 
-        if connection:
-            connection.close()
+        cursor.execute("""
+            UPDATE prediction_records
+            SET visit_status = %s
+            WHERE id = %s
+        """, (status, record_id))
+
+        if cursor.rowcount == 0:
+            cursor.execute(
+                "SELECT id FROM prediction_records WHERE id = %s",
+                (record_id,)
+            )
+
+            if not cursor.fetchone():
+                raise HTTPException(
+                    status_code=404,
+                    detail="Prediction record not found."
+                )
+
+        connection.commit()
+
+        cursor.close()
+        connection.close()
+
+        return {
+            "message": "Visit status updated successfully.",
+            "record_id": record_id,
+            "visit_status": status
+        }
+
+    except HTTPException:
+        raise
+
+    except Exception as exc:
+        raise HTTPException(
+            status_code=500,
+            detail=str(exc)
+        )
+app.mount("/", StaticFiles(directory=BASE_DIR, html=True), name="static")
