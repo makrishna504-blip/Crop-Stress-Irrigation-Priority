@@ -13,6 +13,7 @@ import requests
 import time
 from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException
+from datetime import datetime, timezone
 from fastapi.middleware.cors import CORSMiddleware
 
 
@@ -218,9 +219,23 @@ def health():
         "feature_count": len(FEATURES)
     }
 
+
+# ======================================================
+# WEATHER CACHE AND OPEN-METEO HANDLING
+# ======================================================
+
 WEATHER_CACHE = {}
-WEATHER_CACHE_TTL = 3600
-# Retrieve weather information using Open-Meteo.
+GEOCODE_CACHE = {}
+
+WEATHER_CACHE_TTL = 6 * 60 * 60
+GEOCODE_CACHE_TTL = 30 * 24 * 60 * 60
+
+WEATHER_TIMEOUT = 20
+
+OPEN_METEO_HEADERS = {
+    "User-Agent": "CropStressIrrigationPriority/2.0"
+}
+
 
 def get_weather_for_village(
     village: str,
@@ -234,94 +249,147 @@ def get_weather_for_village(
         state.strip().lower()
     )
 
+    current_time = time.time()
+
+    # --------------------------------------------------
+    # 1. CHECK WEATHER CACHE
+    # --------------------------------------------------
+
     cached_entry = WEATHER_CACHE.get(cache_key)
 
     if cached_entry:
+
         cached_time, cached_weather = cached_entry
 
-        if time.time() - cached_time < WEATHER_CACHE_TTL:
-            print("Using cached weather data:", village)
-            return cached_weather
+        if current_time - cached_time < WEATHER_CACHE_TTL:
 
-    search_name = ", ".join(
-        part for part in [
-            village, district, state, "India"
-        ] if part
-    )
+            print("Using cached weather:", village)
+
+            result = cached_weather.copy()
+            result["cache_status"] = "fresh_cache"
+
+            return result
+
+    # --------------------------------------------------
+    # 2. CHECK LOCATION CACHE
+    # --------------------------------------------------
+
+    place = None
+
+    cached_location = GEOCODE_CACHE.get(cache_key)
+
+    if cached_location:
+
+        location_time, location_data = cached_location
+
+        if current_time - location_time < GEOCODE_CACHE_TTL:
+
+            place = location_data
+
+            print("Using cached coordinates:", village)
 
     try:
 
-        geo_response = requests.get(
-            "https://geocoding-api.open-meteo.com/v1/search",
-            params={
-                "name": search_name,
-                "count": 10,
-                "language": "en",
-                "format": "json"
-            },
-            timeout=15
-        )
+        # --------------------------------------------------
+        # 3. GEOCODING
+        # --------------------------------------------------
 
-        geo_response.raise_for_status()
+        if place is None:
 
-        results = geo_response.json().get("results", [])
-
-        if not results:
+            search_name = ", ".join(
+                part for part in [
+                    village,
+                    district,
+                    state,
+                    "India"
+                ] if part
+            )
 
             geo_response = requests.get(
                 "https://geocoding-api.open-meteo.com/v1/search",
                 params={
-                    "name": village,
+                    "name": search_name,
                     "count": 10,
                     "language": "en",
                     "format": "json"
                 },
-                timeout=15
+                headers=OPEN_METEO_HEADERS,
+                timeout=WEATHER_TIMEOUT
             )
 
             geo_response.raise_for_status()
 
             results = geo_response.json().get("results", [])
 
-        indian_results = [
-            p for p in results
-            if p.get("country_code") == "IN"
-        ]
+            if not results:
 
-        candidates = indian_results or results
+                geo_response = requests.get(
+                    "https://geocoding-api.open-meteo.com/v1/search",
+                    params={
+                        "name": village,
+                        "count": 10,
+                        "language": "en",
+                        "format": "json"
+                    },
+                    headers=OPEN_METEO_HEADERS,
+                    timeout=WEATHER_TIMEOUT
+                )
 
-        if state:
+                geo_response.raise_for_status()
 
-            state_matches = [
-                p for p in candidates
-                if state.lower() in str(
-                    p.get("admin1", "")
-                ).lower()
+                results = geo_response.json().get("results", [])
+
+            indian_results = [
+                item for item in results
+                if item.get("country_code") == "IN"
             ]
 
-            if state_matches:
-                candidates = state_matches
+            candidates = indian_results or results
 
-        if district:
+            if state:
 
-            district_matches = [
-                p for p in candidates
-                if district.lower() in str(
-                    p.get("admin2", "")
-                ).lower()
-            ]
+                state_matches = [
+                    item for item in candidates
+                    if state.lower() in str(
+                        item.get("admin1", "")
+                    ).lower()
+                ]
 
-            if district_matches:
-                candidates = district_matches
+                if state_matches:
+                    candidates = state_matches
 
-        if not candidates:
+            if district:
 
-            raise HTTPException(
-                status_code=404,
-                detail="Village not found. Check village, district and state."
+                district_matches = [
+                    item for item in candidates
+                    if district.lower() in str(
+                        item.get("admin2", "")
+                    ).lower()
+                ]
+
+                if district_matches:
+                    candidates = district_matches
+
+            if not candidates:
+
+                raise HTTPException(
+                    status_code=404,
+                    detail=(
+                        "Village not found. "
+                        "Check village, district and state."
+                    )
+                )
+
+            place = candidates[0]
+
+            GEOCODE_CACHE[cache_key] = (
+                current_time,
+                place
             )
 
-        place = candidates[0]
+        # --------------------------------------------------
+        # 4. REQUEST WEATHER
+        # --------------------------------------------------
 
         weather_response = requests.get(
             "https://api.open-meteo.com/v1/forecast",
@@ -342,20 +410,22 @@ def get_weather_for_village(
                 "forecast_days": 1,
                 "timezone": "auto"
             },
-            timeout=20
+            headers=OPEN_METEO_HEADERS,
+            timeout=WEATHER_TIMEOUT
         )
 
         weather_response.raise_for_status()
 
         weather = weather_response.json()
+
         daily = weather.get("daily", {})
 
         def average(key):
 
             values = [
-                float(v)
-                for v in daily.get(key, [])
-                if v is not None
+                float(value)
+                for value in daily.get(key, [])
+                if value is not None
             ]
 
             return float(np.mean(values)) if values else None
@@ -363,9 +433,9 @@ def get_weather_for_village(
         def total(key):
 
             values = [
-                float(v)
-                for v in daily.get(key, [])
-                if v is not None
+                float(value)
+                for value in daily.get(key, [])
+                if value is not None
             ]
 
             return float(np.sum(values)) if values else None
@@ -385,24 +455,27 @@ def get_weather_for_village(
             "daily": daily,
 
             "summary": {
-                "temperature_mean": average("temperature_2m_mean"),
+
+                "temperature_mean": average(
+                    "temperature_2m_mean"
+                ),
 
                 "temperature_max": max(
                     [
-                        v for v in daily.get(
+                        value for value in daily.get(
                             "temperature_2m_max", []
                         )
-                        if v is not None
+                        if value is not None
                     ],
                     default=None
                 ),
 
                 "temperature_min": min(
                     [
-                        v for v in daily.get(
+                        value for value in daily.get(
                             "temperature_2m_min", []
                         )
-                        if v is not None
+                        if value is not None
                     ],
                     default=None
                 ),
@@ -411,7 +484,9 @@ def get_weather_for_village(
                     "relative_humidity_2m_mean"
                 ),
 
-                "rainfall_total": total("precipitation_sum"),
+                "rainfall_total": total(
+                    "precipitation_sum"
+                ),
 
                 "soil_moisture_top": average(
                     "soil_moisture_0_to_7cm_mean"
@@ -428,16 +503,26 @@ def get_weather_for_village(
 
             "source": "Open-Meteo",
 
+            "cache_status": "live",
+
             "period_note": (
-                "Weather summary uses the recent 7 days plus "
-                "the available forecast day; it is a recent-weather "
-                "proxy, not a full-season observation."
+                "Weather summary uses the recent 7 days "
+                "plus the available forecast day. "
+                "It is a recent-weather proxy, not "
+                "a full-season observation."
             )
         }
 
-        WEATHER_CACHE[cache_key] = (time.time(), result)
+        # --------------------------------------------------
+        # 5. SAVE WEATHER IN CACHE
+        # --------------------------------------------------
 
-        print("Weather data fetched and cached:", village)
+        WEATHER_CACHE[cache_key] = (
+            time.time(),
+            result
+        )
+
+        print("New weather fetched and cached:", village)
 
         return result
 
@@ -446,13 +531,28 @@ def get_weather_for_village(
 
     except requests.RequestException as exc:
 
+        # --------------------------------------------------
+        # 6. USE OLD WEATHER IF API FAILS
+        # --------------------------------------------------
+
         if cached_entry:
+
             print(
-                "Weather API unavailable. Using previously "
-                "cached weather data:",
+                "Open-Meteo unavailable. "
+                "Using previously cached weather:",
                 village
             )
-            return cached_entry[1]
+
+            old_weather = cached_entry[1].copy()
+
+            old_weather["cache_status"] = "stale_cache"
+
+            old_weather["cache_warning"] = (
+                "Live weather service was unavailable. "
+                "Previously fetched weather data is being used."
+            )
+
+            return old_weather
 
         status_code = getattr(
             getattr(exc, "response", None),
@@ -465,17 +565,38 @@ def get_weather_for_village(
             raise HTTPException(
                 status_code=503,
                 detail=(
-                    "Open-Meteo rate limit reached. "
-                    "Please try again later."
+                    "Weather service rate limit reached. "
+                    "No previously cached weather is available "
+                    "for this location. Please try again later."
                 )
             )
 
         raise HTTPException(
             status_code=502,
-            detail=f"Weather service could not be reached: {exc}"
+            detail=(
+                "Weather service is temporarily unavailable. "
+                "Please try again later."
+            )
         )
 
-# Weather endpoint.
+    except (ValueError, KeyError, TypeError) as exc:
+
+        print("Weather processing error:", exc)
+
+        if cached_entry:
+
+            old_weather = cached_entry[1].copy()
+            old_weather["cache_status"] = "stale_cache"
+
+            return old_weather
+
+        raise HTTPException(
+            status_code=502,
+            detail="Unable to process weather information."
+        )
+
+
+# WEATHER ENDPOINT
 @app.get("/weather/{village}")
 def weather_endpoint(
     village: str,

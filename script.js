@@ -338,18 +338,39 @@ async function predictCrop(event) {
         await loadHistory();
         await loadDashboardStats();
 
-    } catch (error) {
+    
+} catch (error) {
 
-        console.error("Prediction error:", error);
+    console.error("Prediction error:", error);
 
-        showMessage(
-            "Prediction failed: " + error.message,
-            "error"
-        );
+    let message = error.message || "Unknown error.";
 
-    } finally {
-        showPredictionLoading(false);
+    if (
+        message.toLowerCase().includes("rate limit") ||
+        message.includes("503")
+    ) {
+        message =
+            "Weather service is temporarily busy. " +
+            "Please wait a few minutes and try again. " +
+            "Your prediction has not been completed.";
     }
+
+    else if (
+        message.toLowerCase().includes("weather service")
+    ) {
+        message =
+            "Weather information is temporarily unavailable. " +
+            "Please try again later.";
+    }
+
+    showMessage(
+        "Prediction failed: " + message,
+        "error"
+    );
+
+} finally {
+    showPredictionLoading(false);
+}
 }
 
 
@@ -422,12 +443,22 @@ function displayPrediction(result) {
 
         const location = result.weather.location || {};
 
-        setText(
-            "weather-status",
-            "Weather loaded for " +
-            (location.name || "selected village") +
-            " using Open-Meteo."
-        );
+        const cacheStatus = result.weather.cache_status;
+
+let weatherMessage = "Weather loaded for " +
+    (location.name || "selected village");
+
+if (cacheStatus === "fresh_cache") {
+    weatherMessage += " using cached weather data.";
+}
+else if (cacheStatus === "stale_cache") {
+    weatherMessage += " using previously saved weather data.";
+}
+else {
+    weatherMessage += " using live Open-Meteo data.";
+}
+
+setText("weather-status", weatherMessage);
     }
 
 
