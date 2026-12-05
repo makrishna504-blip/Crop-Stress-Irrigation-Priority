@@ -10,6 +10,7 @@ import numpy as np
 import pandas as pd
 import requests
 
+import time
 from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
@@ -217,13 +218,30 @@ def health():
         "feature_count": len(FEATURES)
     }
 
-
+WEATHER_CACHE = {}
+WEATHER_CACHE_TTL = 3600
 # Retrieve weather information using Open-Meteo.
+
 def get_weather_for_village(
     village: str,
     district: str = "",
     state: str = ""
 ) -> dict[str, Any]:
+
+    cache_key = (
+        village.strip().lower(),
+        district.strip().lower(),
+        state.strip().lower()
+    )
+
+    cached_entry = WEATHER_CACHE.get(cache_key)
+
+    if cached_entry:
+        cached_time, cached_weather = cached_entry
+
+        if time.time() - cached_time < WEATHER_CACHE_TTL:
+            print("Using cached weather data:", village)
+            return cached_weather
 
     search_name = ", ".join(
         part for part in [
@@ -352,7 +370,7 @@ def get_weather_for_village(
 
             return float(np.sum(values)) if values else None
 
-        return {
+        result = {
 
             "location": {
                 "name": place.get("name", village),
@@ -417,16 +435,45 @@ def get_weather_for_village(
             )
         }
 
+        WEATHER_CACHE[cache_key] = (time.time(), result)
+
+        print("Weather data fetched and cached:", village)
+
+        return result
+
     except HTTPException:
         raise
 
     except requests.RequestException as exc:
 
+        if cached_entry:
+            print(
+                "Weather API unavailable. Using previously "
+                "cached weather data:",
+                village
+            )
+            return cached_entry[1]
+
+        status_code = getattr(
+            getattr(exc, "response", None),
+            "status_code",
+            None
+        )
+
+        if status_code == 429:
+
+            raise HTTPException(
+                status_code=503,
+                detail=(
+                    "Open-Meteo rate limit reached. "
+                    "Please try again later."
+                )
+            )
+
         raise HTTPException(
             status_code=502,
             detail=f"Weather service could not be reached: {exc}"
         )
-
 
 # Weather endpoint.
 @app.get("/weather/{village}")
