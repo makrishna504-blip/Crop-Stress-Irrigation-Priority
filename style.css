@@ -736,3 +736,12 @@ th {
 .user-profile small {
     color: #000000;
 }
+
+/* Telangana dependent location dropdown helper text */
+.form-help {
+    display: block;
+    margin-top: 6px;
+    color: #64748b;
+    font-size: 12px;
+    line-height: 1.4;
+}

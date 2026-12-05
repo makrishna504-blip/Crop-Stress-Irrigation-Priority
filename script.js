@@ -219,6 +219,240 @@ async function checkAPIConnection() {
 }
 
 
+
+// -------------------- TELANGANA DISTRICT / VILLAGE DROPDOWNS --------------------
+
+// Keep the district names aligned with Telangana's 33-district administrative list.
+// Full village names are loaded from telangana_villages.csv in the project root.
+// Expected CSV columns are flexible: District/District Name/District_Name and
+// Village/Village Name/Village_Name (or district_name/village_name).
+const TELANGANA_DISTRICTS = ["Adilabad", "Bhadradri Kothagudem", "Hanumakonda", "Hyderabad", "Jagtial", "Jangaon", "Jayashankar Bhupalapally", "Jogulamba Gadwal", "Kamareddy", "Karimnagar", "Khammam", "Kumuram Bheem Asifabad", "Mahabubabad", "Mahabubnagar", "Mancherial", "Medak", "Medchal-Malkajgiri", "Mulugu", "Nagarkurnool", "Nalgonda", "Narayanpet", "Nirmal", "Nizamabad", "Peddapalli", "Rajanna Sircilla", "Rangareddy", "Sangareddy", "Siddipet", "Suryapet", "Vikarabad", "Wanaparthy", "Warangal", "Yadadri Bhuvanagiri"];
+let telanganaVillagesByDistrict = {};
+
+function normalizeLocationName(value) {
+    return String(value || "")
+        .normalize("NFKC")
+        .toLowerCase()
+        .replace(/&/g, "and")
+        .replace(/[^a-z0-9]/g, "");
+}
+
+function parseCSVRows(csvText) {
+    const rows = [];
+    let row = [];
+    let field = "";
+    let quoted = false;
+
+    for (let i = 0; i < csvText.length; i++) {
+        const char = csvText[i];
+        const next = csvText[i + 1];
+
+        if (char === '"' && quoted && next === '"') {
+            field += '"';
+            i++;
+        } else if (char === '"') {
+            quoted = !quoted;
+        } else if (char === "," && !quoted) {
+            row.push(field.trim());
+            field = "";
+        } else if ((char === "\n" || char === "\r") && !quoted) {
+            if (char === "\r" && next === "\n") i++;
+            row.push(field.trim());
+            if (row.some(value => value !== "")) rows.push(row);
+            row = [];
+            field = "";
+        } else {
+            field += char;
+        }
+    }
+
+    row.push(field.trim());
+    if (row.some(value => value !== "")) rows.push(row);
+    return rows;
+}
+
+function findCSVColumn(headers, candidates) {
+    const normalizedHeaders = headers.map(normalizeLocationName);
+    for (const candidate of candidates) {
+        const index = normalizedHeaders.indexOf(normalizeLocationName(candidate));
+        if (index !== -1) return index;
+    }
+    return -1;
+}
+
+function populateDistrictDropdown() {
+    const districtSelect = document.getElementById("district");
+    if (!districtSelect) return;
+
+    districtSelect.innerHTML = '<option value="">Select district</option>';
+    TELANGANA_DISTRICTS.forEach(district => {
+        const option = document.createElement("option");
+        option.value = district;
+        option.textContent = district;
+        districtSelect.appendChild(option);
+    });
+}
+
+function populateVillageDropdown(districtName) {
+    const villageSelect = document.getElementById("village");
+    const status = document.getElementById("village-loading-status");
+    if (!villageSelect) return;
+
+    villageSelect.innerHTML = '<option value="">Select village</option>';
+    const key = normalizeLocationName(districtName);
+    const villages = telanganaVillagesByDistrict[key] || [];
+
+    if (!districtName) {
+        villageSelect.disabled = true;
+        villageSelect.innerHTML = '<option value="">Select a district first</option>';
+        if (status) status.textContent = "Select a district to view its villages.";
+        return;
+    }
+
+    if (!villages.length) {
+        villageSelect.disabled = true;
+        if (status) {
+            status.textContent = "No village entries were found for this district in the loaded dataset.";
+        }
+        return;
+    }
+
+    villages.forEach(village => {
+        const option = document.createElement("option");
+        option.value = village;
+        option.textContent = village;
+        villageSelect.appendChild(option);
+    });
+
+    villageSelect.disabled = false;
+    if (status) {
+        status.textContent = villages.length.toLocaleString("en-IN") + " village entries available.";
+    }
+}
+
+async function loadTelanganaVillageDataset() {
+    const districtSelect = document.getElementById("district");
+    const villageSelect = document.getElementById("village");
+    const status = document.getElementById("village-loading-status");
+    if (!districtSelect || !villageSelect) return;
+
+    populateDistrictDropdown();
+    districtSelect.disabled = true;
+    villageSelect.disabled = true;
+    if (status) status.textContent = "Loading village directory...";
+
+    try {
+        const response = await fetch("./telangana_villages.txt");
+        if (!response.ok) {
+            throw new Error("Could not load telangana_villages.csv (HTTP " + response.status + ").");
+        }
+
+        const csvText = await response.text();
+        const rows = parseCSVRows(csvText);
+        if (rows.length < 2) throw new Error("The village CSV is empty or has no data rows.");
+
+        const headers = rows[0].map(value => value.replace(/^\uFEFF/, ""));
+        const districtIndex = findCSVColumn(headers, [
+            "District", "District Name", "District_Name", "district_name"
+        ]);
+        const villageIndex = findCSVColumn(headers, [
+            "Village", "Village Name", "Village_Name", "village_name"
+        ]);
+
+        if (districtIndex === -1 || villageIndex === -1) {
+            throw new Error(
+                "CSV columns were not recognised. Required columns: District and Village."
+            );
+        }
+
+        const districtAliases = new Map();
+        TELANGANA_DISTRICTS.forEach(name => {
+            districtAliases.set(normalizeLocationName(name), name);
+        });
+        [
+            ["Jagitial", "Jagtial"],
+            ["Mahbubnagar", "Mahabubnagar"],
+            ["Mahububabad", "Mahabubabad"],
+            ["Mahbubabad", "Mahabubabad"],
+            ["Rangareddi", "Rangareddy"],
+            ["Jagtial", "Jagtial"],
+            ["Jangoan", "Jangaon"],
+            ["Janagaon", "Jangaon"],
+            ["Kumuram Bheem", "Kumuram Bheem Asifabad"],
+            ["Kumurambheem Asifabad", "Kumuram Bheem Asifabad"],
+            ["Ranga Reddy", "Rangareddy"],
+            ["Rangareddy", "Rangareddy"],
+            ["Yadadri", "Yadadri Bhuvanagiri"],
+            ["Yadadri Bhuvanagiri", "Yadadri Bhuvanagiri"],
+            ["Medchal Malkajgiri", "Medchal-Malkajgiri"],
+            ["Medchal-Malkajgiri", "Medchal-Malkajgiri"]
+        ].forEach(([alias, canonical]) => {
+            districtAliases.set(normalizeLocationName(alias), canonical);
+        });
+
+        telanganaVillagesByDistrict = {};
+
+        for (const row of rows.slice(1)) {
+            const rawDistrict = row[districtIndex] || "";
+            const rawVillage = row[villageIndex] || "";
+            const canonicalDistrict = districtAliases.get(normalizeLocationName(rawDistrict));
+
+            if (!canonicalDistrict || !rawVillage.trim()) continue;
+
+            const key = normalizeLocationName(canonicalDistrict);
+            if (!telanganaVillagesByDistrict[key]) {
+                telanganaVillagesByDistrict[key] = new Set();
+            }
+            telanganaVillagesByDistrict[key].add(rawVillage.trim());
+        }
+
+        Object.keys(telanganaVillagesByDistrict).forEach(key => {
+            telanganaVillagesByDistrict[key] = Array.from(
+                telanganaVillagesByDistrict[key]
+            ).sort((a, b) => a.localeCompare(b, "en"));
+        });
+
+        const districtsWithData = Object.keys(telanganaVillagesByDistrict).length;
+        if (districtsWithData !== 33) {
+            throw new Error(
+                "Village dataset matched " + districtsWithData +
+                " of 33 districts. Check the CSV district names before using it."
+            );
+        }
+
+        districtSelect.disabled = false;
+        if (status) {
+            const total = Object.values(telanganaVillagesByDistrict)
+                .reduce((sum, list) => sum + list.length, 0);
+            status.textContent =
+                total.toLocaleString("en-IN") +
+                " village entries loaded across all 33 Telangana districts.";
+        }
+    } catch (error) {
+        console.error("Telangana village dataset error:", error);
+        districtSelect.disabled = false;
+        villageSelect.disabled = true;
+        if (status) {
+            status.textContent =
+                "Village dataset could not be loaded. Add the supplied telangana_villages.csv file to the website root.";
+        }
+        showMessage("Village directory error: " + error.message, "error");
+    }
+}
+
+function initializeTelanganaLocationDropdowns() {
+    const districtSelect = document.getElementById("district");
+    const villageSelect = document.getElementById("village");
+    if (!districtSelect || !villageSelect) return;
+
+    districtSelect.addEventListener("change", function () {
+        populateVillageDropdown(this.value);
+    });
+
+    loadTelanganaVillageDataset();
+}
+
+
 // -------------------- CROP PREDICTION --------------------
 
 // Build prediction input from frontend form
@@ -227,7 +461,7 @@ function collectPredictionData() {
     const inputData = {
         village: getElementValue("village"),
         district: getElementValue("district"),
-        state: getElementValue("state"),
+        state: "Telangana",
         field_id: getElementValue("field-id"),
         crop: getElementValue("crop"),
         growth_stage: getElementValue("growth-stage"),
@@ -338,39 +572,18 @@ async function predictCrop(event) {
         await loadHistory();
         await loadDashboardStats();
 
-    
-} catch (error) {
+    } catch (error) {
 
-    console.error("Prediction error:", error);
+        console.error("Prediction error:", error);
 
-    let message = error.message || "Unknown error.";
+        showMessage(
+            "Prediction failed: " + error.message,
+            "error"
+        );
 
-    if (
-        message.toLowerCase().includes("rate limit") ||
-        message.includes("503")
-    ) {
-        message =
-            "Weather service is temporarily busy. " +
-            "Please wait a few minutes and try again. " +
-            "Your prediction has not been completed.";
+    } finally {
+        showPredictionLoading(false);
     }
-
-    else if (
-        message.toLowerCase().includes("weather service")
-    ) {
-        message =
-            "Weather information is temporarily unavailable. " +
-            "Please try again later.";
-    }
-
-    showMessage(
-        "Prediction failed: " + message,
-        "error"
-    );
-
-} finally {
-    showPredictionLoading(false);
-}
 }
 
 
@@ -443,30 +656,13 @@ function displayPrediction(result) {
 
         const location = result.weather.location || {};
 
-const cacheStatus = result.weather.cache_status;
-
-let weatherMessage = "Weather loaded for " +
-    (location.name || "selected village");
-
-if (cacheStatus === "fresh_cache") {
-    weatherMessage += " using cached weather data.";
-}
-else if (cacheStatus === "stale_cache") {
-    weatherMessage += " using previously saved weather data.";
-}
-else {
-    weatherMessage += " using live Open-Meteo data.";
-}
-
-const weatherSource = result.weather?.source || "Estimated";
-
-setText("weather-status", "Weather Source: " + weatherSource);
-
-
-setText("weather-status", weatherMessage);
+        setText(
+            "weather-status",
+            "Weather loaded for " +
+            (location.name || "selected village") +
+            " using Open-Meteo."
+        );
     }
-
-
 
 
     // Display result section
@@ -751,6 +947,8 @@ function clearPredictionForm() {
 // -------------------- BUTTON CONNECTIONS --------------------
 
 document.addEventListener("DOMContentLoaded", function () {
+
+    initializeTelanganaLocationDropdowns();
 
     const form = document.getElementById("prediction-form");
 
