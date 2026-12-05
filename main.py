@@ -10,10 +10,8 @@ import numpy as np
 import pandas as pd
 import requests
 
-import time
 from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException
-from datetime import datetime, timezone
 from fastapi.middleware.cors import CORSMiddleware
 
 
@@ -31,8 +29,6 @@ print("DB NAME:", os.getenv("DB_NAME"))
 MODEL_PATH = BASE_DIR / "crop_stress_model.pkl"
 DATASET_PATH = BASE_DIR / "final_crop_stress_dataset.csv"
 
-
-# Load trained ML model and exact feature order.
 model_data = joblib.load(MODEL_PATH)
 model = model_data["model"]
 FEATURES = model_data["features"]
@@ -41,11 +37,10 @@ FEATURES = model_data["features"]
 app = FastAPI(
     title="Crop Stress and Irrigation Priority API",
     description="API for crop condition prediction and insurance risk monitoring",
-    version="2.0"
+    version="2.1"
 )
 
 
-# CORS configuration for deployed frontend and local development.
 app.add_middleware(
     CORSMiddleware,
     allow_origins=[
@@ -58,7 +53,10 @@ app.add_middleware(
 )
 
 
-# Create default model input using training dataset.
+# ======================================================
+# DEFAULT MODEL INPUT
+# ======================================================
+
 def make_default_model_input() -> pd.DataFrame:
 
     df = pd.read_csv(DATASET_PATH)
@@ -100,10 +98,13 @@ def make_default_model_input() -> pd.DataFrame:
 DEFAULT_INPUT = make_default_model_input()
 
 
-# MySQL database connection.
+# ======================================================
+# MYSQL CONNECTION
+# ======================================================
+
 def db_connection():
 
-    connection = mysql.connector.connect(
+    return mysql.connector.connect(
         host=os.getenv("DB_HOST", "127.0.0.1"),
         port=int(os.getenv("DB_PORT", "3306")),
         user=os.getenv("DB_USER"),
@@ -112,10 +113,7 @@ def db_connection():
         connection_timeout=10
     )
 
-    return connection
 
-
-# Create prediction history table if it does not exist.
 def ensure_database_table():
 
     connection = db_connection()
@@ -182,7 +180,6 @@ def ensure_database_table():
     connection.close()
 
 
-# Application startup.
 @app.on_event("startup")
 def startup():
 
@@ -199,8 +196,10 @@ def startup():
         )
 
 
-# Backend root endpoint.
-# Frontend is hosted separately on Render.
+# ======================================================
+# ROOT AND HEALTH
+# ======================================================
+
 @app.get("/", include_in_schema=False)
 def home():
 
@@ -209,7 +208,6 @@ def home():
     }
 
 
-# Health check endpoint.
 @app.get("/health")
 def health():
 
@@ -221,19 +219,72 @@ def health():
 
 
 # ======================================================
-# WEATHER CACHE AND OPEN-METEO HANDLING
+# ESTIMATED WEATHER FALLBACK
 # ======================================================
 
-WEATHER_CACHE = {}
-GEOCODE_CACHE = {}
+def get_estimated_weather(
+    village: str,
+    district: str = "",
+    state: str = ""
+) -> dict[str, Any]:
 
-WEATHER_CACHE_TTL = 6 * 60 * 60
-GEOCODE_CACHE_TTL = 30 * 24 * 60 * 60
+    print(
+        "Open-Meteo unavailable. Using estimated weather for:",
+        village
+    )
 
-WEATHER_TIMEOUT = 20
+    return {
+
+        "location": {
+            "name": village,
+            "district": district,
+            "state": state,
+            "country": "India",
+            "latitude": None,
+            "longitude": None,
+            "timezone": "Asia/Kolkata"
+        },
+
+        "daily": {},
+
+        "summary": {
+
+            "temperature_mean": 28.0,
+
+            "temperature_max": 34.0,
+
+            "temperature_min": 22.0,
+
+            "humidity_mean": 60.0,
+
+            "rainfall_total": 10.0,
+
+            "soil_moisture_top": 0.22,
+
+            "soil_moisture_deep": 0.25,
+
+            "et0_total": 4.5
+        },
+
+        "source": "Estimated",
+
+        "period_note": (
+            "Estimated regional weather values are being used "
+            "because live weather data is unavailable. "
+            "These values are approximate and are not "
+            "actual farm measurements."
+        )
+    }
+
+
+# ======================================================
+# LIVE WEATHER FROM OPEN-METEO
+# ======================================================
+
+WEATHER_TIMEOUT = 15
 
 OPEN_METEO_HEADERS = {
-    "User-Agent": "CropStressIrrigationPriority/2.0"
+    "User-Agent": "CropStressIrrigationPriority/2.1"
 }
 
 
@@ -243,72 +294,43 @@ def get_weather_for_village(
     state: str = ""
 ) -> dict[str, Any]:
 
-    cache_key = (
-        village.strip().lower(),
-        district.strip().lower(),
-        state.strip().lower()
-    )
-
-    current_time = time.time()
-
-    # --------------------------------------------------
-    # 1. CHECK WEATHER CACHE
-    # --------------------------------------------------
-
-    cached_entry = WEATHER_CACHE.get(cache_key)
-
-    if cached_entry:
-
-        cached_time, cached_weather = cached_entry
-
-        if current_time - cached_time < WEATHER_CACHE_TTL:
-
-            print("Using cached weather:", village)
-
-            result = cached_weather.copy()
-            result["cache_status"] = "fresh_cache"
-
-            return result
-
-    # --------------------------------------------------
-    # 2. CHECK LOCATION CACHE
-    # --------------------------------------------------
-
-    place = None
-
-    cached_location = GEOCODE_CACHE.get(cache_key)
-
-    if cached_location:
-
-        location_time, location_data = cached_location
-
-        if current_time - location_time < GEOCODE_CACHE_TTL:
-
-            place = location_data
-
-            print("Using cached coordinates:", village)
-
     try:
 
         # --------------------------------------------------
-        # 3. GEOCODING
+        # 1. GEOCODING
         # --------------------------------------------------
 
-        if place is None:
+        search_name = ", ".join(
+            part for part in [
+                village,
+                district,
+                state,
+                "India"
+            ] if part
+        )
 
-            search_name = ", ".join(
-                part for part in [
-                    village,
-                    district,
-                    state,
-                    "India"
-                ] if part
-            )
+        geo_response = requests.get(
+            "https://geocoding-api.open-meteo.com/v1/search",
+            params={
+                "name": search_name,
+                "count": 10,
+                "language": "en",
+                "format": "json"
+            },
+            headers=OPEN_METEO_HEADERS,
+            timeout=WEATHER_TIMEOUT
+        )
+
+        geo_response.raise_for_status()
+
+        results = geo_response.json().get("results", [])
+
+        if not results:
 
             geo_response = requests.get(
                 "https://geocoding-api.open-meteo.com/v1/search",
                 params={
-                    "name": search_name,
+                    "name": village,
                     "count": 10,
                     "language": "en",
                     "format": "json"
@@ -321,74 +343,51 @@ def get_weather_for_village(
 
             results = geo_response.json().get("results", [])
 
-            if not results:
+        indian_results = [
+            item for item in results
+            if item.get("country_code") == "IN"
+        ]
 
-                geo_response = requests.get(
-                    "https://geocoding-api.open-meteo.com/v1/search",
-                    params={
-                        "name": village,
-                        "count": 10,
-                        "language": "en",
-                        "format": "json"
-                    },
-                    headers=OPEN_METEO_HEADERS,
-                    timeout=WEATHER_TIMEOUT
-                )
+        candidates = indian_results or results
 
-                geo_response.raise_for_status()
+        if state:
 
-                results = geo_response.json().get("results", [])
-
-            indian_results = [
-                item for item in results
-                if item.get("country_code") == "IN"
+            state_matches = [
+                item for item in candidates
+                if state.lower() in str(
+                    item.get("admin1", "")
+                ).lower()
             ]
 
-            candidates = indian_results or results
+            if state_matches:
+                candidates = state_matches
 
-            if state:
+        if district:
 
-                state_matches = [
-                    item for item in candidates
-                    if state.lower() in str(
-                        item.get("admin1", "")
-                    ).lower()
-                ]
+            district_matches = [
+                item for item in candidates
+                if district.lower() in str(
+                    item.get("admin2", "")
+                ).lower()
+            ]
 
-                if state_matches:
-                    candidates = state_matches
+            if district_matches:
+                candidates = district_matches
 
-            if district:
+        if not candidates:
 
-                district_matches = [
-                    item for item in candidates
-                    if district.lower() in str(
-                        item.get("admin2", "")
-                    ).lower()
-                ]
+            print("Location not found by geocoding. Using estimates.")
 
-                if district_matches:
-                    candidates = district_matches
-
-            if not candidates:
-
-                raise HTTPException(
-                    status_code=404,
-                    detail=(
-                        "Village not found. "
-                        "Check village, district and state."
-                    )
-                )
-
-            place = candidates[0]
-
-            GEOCODE_CACHE[cache_key] = (
-                current_time,
-                place
+            return get_estimated_weather(
+                village,
+                district,
+                state
             )
 
+        place = candidates[0]
+
         # --------------------------------------------------
-        # 4. REQUEST WEATHER
+        # 2. LIVE WEATHER REQUEST
         # --------------------------------------------------
 
         weather_response = requests.get(
@@ -417,7 +416,6 @@ def get_weather_for_village(
         weather_response.raise_for_status()
 
         weather = weather_response.json()
-
         daily = weather.get("daily", {})
 
         def average(key):
@@ -440,6 +438,20 @@ def get_weather_for_village(
 
             return float(np.sum(values)) if values else None
 
+        temperature_max_values = [
+            value for value in daily.get(
+                "temperature_2m_max", []
+            )
+            if value is not None
+        ]
+
+        temperature_min_values = [
+            value for value in daily.get(
+                "temperature_2m_min", []
+            )
+            if value is not None
+        ]
+
         result = {
 
             "location": {
@@ -461,22 +473,12 @@ def get_weather_for_village(
                 ),
 
                 "temperature_max": max(
-                    [
-                        value for value in daily.get(
-                            "temperature_2m_max", []
-                        )
-                        if value is not None
-                    ],
+                    temperature_max_values,
                     default=None
                 ),
 
                 "temperature_min": min(
-                    [
-                        value for value in daily.get(
-                            "temperature_2m_min", []
-                        )
-                        if value is not None
-                    ],
+                    temperature_min_values,
                     default=None
                 ),
 
@@ -503,8 +505,6 @@ def get_weather_for_village(
 
             "source": "Open-Meteo",
 
-            "cache_status": "live",
-
             "period_note": (
                 "Weather summary uses the recent 7 days "
                 "plus the available forecast day. "
@@ -513,90 +513,42 @@ def get_weather_for_village(
             )
         }
 
-        # --------------------------------------------------
-        # 5. SAVE WEATHER IN CACHE
-        # --------------------------------------------------
+        # If some live weather fields are missing,
+        # use estimated values for those fields.
 
-        WEATHER_CACHE[cache_key] = (
-            time.time(),
-            result
+        estimated = get_estimated_weather(
+            village,
+            district,
+            state
         )
 
-        print("New weather fetched and cached:", village)
+        for key, value in estimated["summary"].items():
+
+            if result["summary"].get(key) is None:
+                result["summary"][key] = value
+
+        result["source"] = "Open-Meteo"
 
         return result
 
-    except HTTPException:
-        raise
+    except Exception as exc:
 
-    except requests.RequestException as exc:
-
-        # --------------------------------------------------
-        # 6. USE OLD WEATHER IF API FAILS
-        # --------------------------------------------------
-
-        if cached_entry:
-
-            print(
-                "Open-Meteo unavailable. "
-                "Using previously cached weather:",
-                village
-            )
-
-            old_weather = cached_entry[1].copy()
-
-            old_weather["cache_status"] = "stale_cache"
-
-            old_weather["cache_warning"] = (
-                "Live weather service was unavailable. "
-                "Previously fetched weather data is being used."
-            )
-
-            return old_weather
-
-        status_code = getattr(
-            getattr(exc, "response", None),
-            "status_code",
-            None
+        print(
+            "Live weather request failed:",
+            str(exc)
         )
 
-        if status_code == 429:
-
-            raise HTTPException(
-                status_code=503,
-                detail=(
-                    "Weather service rate limit reached. "
-                    "No previously cached weather is available "
-                    "for this location. Please try again later."
-                )
-            )
-
-        raise HTTPException(
-            status_code=502,
-            detail=(
-                "Weather service is temporarily unavailable. "
-                "Please try again later."
-            )
-        )
-
-    except (ValueError, KeyError, TypeError) as exc:
-
-        print("Weather processing error:", exc)
-
-        if cached_entry:
-
-            old_weather = cached_entry[1].copy()
-            old_weather["cache_status"] = "stale_cache"
-
-            return old_weather
-
-        raise HTTPException(
-            status_code=502,
-            detail="Unable to process weather information."
+        return get_estimated_weather(
+            village,
+            district,
+            state
         )
 
 
+# ======================================================
 # WEATHER ENDPOINT
+# ======================================================
+
 @app.get("/weather/{village}")
 def weather_endpoint(
     village: str,
@@ -611,7 +563,10 @@ def weather_endpoint(
     )
 
 
-# Set one-hot encoded feature values.
+# ======================================================
+# MODEL INPUT HELPERS
+# ======================================================
+
 def set_one_hot_value(
     row: pd.DataFrame,
     column_prefix: str,
@@ -638,7 +593,6 @@ def set_one_hot_value(
         )
 
 
-# Prepare model input.
 def make_model_input(
     data: dict,
     weather: dict
@@ -743,7 +697,10 @@ def make_model_input(
     return row
 
 
-# Calculate risk level.
+# ======================================================
+# RISK LEVEL
+# ======================================================
+
 def risk_level(score: float) -> str:
 
     if score <= 25:
@@ -758,7 +715,10 @@ def risk_level(score: float) -> str:
     return "Critical"
 
 
-# Save prediction to MySQL.
+# ======================================================
+# SAVE PREDICTION TO MYSQL
+# ======================================================
+
 def save_prediction(
     data,
     weather,
@@ -775,66 +735,71 @@ def save_prediction(
     connection = db_connection()
     cursor = connection.cursor()
 
-    cursor.execute("""
-        INSERT INTO prediction_records (
-            village, district, state, field_id, crop, growth_stage,
-            season, soil_moisture, previous_crop, next_crop,
-            irrigation_type, irrigation_source, irrigation_count,
-            water_coverage, farm_area, model_inputs, weather_data,
-            crop_condition, confidence_percent, risk_score,
-            risk_level, irrigation_priority, insurance_risk_score,
-            class_probabilities, recommendation
-        ) VALUES (
-            %s, %s, %s, %s, %s, %s, %s, %s, %s, %s,
-            %s, %s, %s, %s, %s, %s, %s, %s, %s, %s,
-            %s, %s, %s, %s, %s
-        )
-    """, (
+    try:
 
-        data.get("village"),
-        data.get("district"),
-        data.get("state"),
-        data.get("field_id"),
-        data.get("crop"),
-        data.get("growth_stage"),
-        data.get("season"),
-        data.get("soil_moisture"),
-        data.get("previous_crop"),
-        data.get("next_crop"),
-        data.get("irrigation_type"),
-        data.get("irrigation_source"),
-        data.get("irrigation_count"),
-        data.get("water_coverage"),
-        data.get("farm_area"),
+        cursor.execute("""
+            INSERT INTO prediction_records (
+                village, district, state, field_id, crop, growth_stage,
+                season, soil_moisture, previous_crop, next_crop,
+                irrigation_type, irrigation_source, irrigation_count,
+                water_coverage, farm_area, model_inputs, weather_data,
+                crop_condition, confidence_percent, risk_score,
+                risk_level, irrigation_priority, insurance_risk_score,
+                class_probabilities, recommendation
+            ) VALUES (
+                %s, %s, %s, %s, %s, %s, %s, %s, %s, %s,
+                %s, %s, %s, %s, %s, %s, %s, %s, %s, %s,
+                %s, %s, %s, %s, %s
+            )
+        """, (
 
-        json.dumps({
-            "form_inputs": data,
-            "model_features": model_input.iloc[0].to_dict()
-        }, default=str),
+            data.get("village"),
+            data.get("district"),
+            data.get("state"),
+            data.get("field_id"),
+            data.get("crop"),
+            data.get("growth_stage"),
+            data.get("season"),
+            data.get("soil_moisture"),
+            data.get("previous_crop"),
+            data.get("next_crop"),
+            data.get("irrigation_type"),
+            data.get("irrigation_source"),
+            data.get("irrigation_count"),
+            data.get("water_coverage"),
+            data.get("farm_area"),
 
-        json.dumps(weather, default=str),
+            json.dumps({
+                "form_inputs": data,
+                "model_features": model_input.iloc[0].to_dict()
+            }, default=str),
 
-        str(prediction),
-        confidence,
-        risk_score,
-        level,
-        priority,
-        risk_score,
-        json.dumps(probabilities),
-        recommendation
-    ))
+            json.dumps(weather, default=str),
 
-    connection.commit()
+            str(prediction),
+            confidence,
+            risk_score,
+            level,
+            priority,
+            risk_score,
+            json.dumps(probabilities),
+            recommendation
+        ))
 
-    record_id = cursor.lastrowid
+        connection.commit()
 
-    cursor.close()
-    connection.close()
+        return cursor.lastrowid
 
-    return record_id
+    finally:
+
+        cursor.close()
+        connection.close()
 
 
-# Crop prediction endpoint.
+# ======================================================
+# CROP PREDICTION
+# ======================================================
+
 @app.post("/predict")
 def predict(data: dict):
 
@@ -1017,6 +982,8 @@ def predict(data: dict):
                 f"Prediction completed, but MySQL save failed: {db_error}"
             )
 
+            print(database_message)
+
         return {
 
             "record_id": record_id,
@@ -1077,13 +1044,18 @@ def predict(data: dict):
 
     except Exception as exc:
 
+        print("Prediction error:", str(exc))
+
         raise HTTPException(
             status_code=500,
             detail=f"Prediction failed: {exc}"
         )
 
 
-# Prediction history endpoint.
+# ======================================================
+# PREDICTION HISTORY
+# ======================================================
+
 @app.get("/api/history")
 def get_history():
 
@@ -1144,7 +1116,10 @@ def get_history():
         )
 
 
-# Insurance Officer visit-status endpoint.
+# ======================================================
+# INSURANCE OFFICER VISIT STATUS
+# ======================================================
+
 @app.patch("/api/history/{record_id}/visit-status")
 def update_visit_status(
     record_id: int,
@@ -1171,30 +1146,34 @@ def update_visit_status(
         connection = db_connection()
         cursor = connection.cursor()
 
-        cursor.execute("""
-            UPDATE prediction_records
-            SET visit_status = %s
-            WHERE id = %s
-        """, (status, record_id))
+        try:
 
-        if cursor.rowcount == 0:
+            cursor.execute("""
+                UPDATE prediction_records
+                SET visit_status = %s
+                WHERE id = %s
+            """, (status, record_id))
 
-            cursor.execute(
-                "SELECT id FROM prediction_records WHERE id = %s",
-                (record_id,)
-            )
+            if cursor.rowcount == 0:
 
-            if not cursor.fetchone():
-
-                raise HTTPException(
-                    status_code=404,
-                    detail="Prediction record not found."
+                cursor.execute(
+                    "SELECT id FROM prediction_records WHERE id = %s",
+                    (record_id,)
                 )
 
-        connection.commit()
+                if not cursor.fetchone():
 
-        cursor.close()
-        connection.close()
+                    raise HTTPException(
+                        status_code=404,
+                        detail="Prediction record not found."
+                    )
+
+            connection.commit()
+
+        finally:
+
+            cursor.close()
+            connection.close()
 
         return {
 

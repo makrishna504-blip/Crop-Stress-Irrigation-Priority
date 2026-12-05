@@ -443,7 +443,7 @@ function displayPrediction(result) {
 
         const location = result.weather.location || {};
 
-        const cacheStatus = result.weather.cache_status;
+const cacheStatus = result.weather.cache_status;
 
 let weatherMessage = "Weather loaded for " +
     (location.name || "selected village");
@@ -458,8 +458,15 @@ else {
     weatherMessage += " using live Open-Meteo data.";
 }
 
+const weatherSource = result.weather?.source || "Estimated";
+
+setText("weather-status", "Weather Source: " + weatherSource);
+
+
 setText("weather-status", weatherMessage);
     }
+
+
 
 
     // Display result section
