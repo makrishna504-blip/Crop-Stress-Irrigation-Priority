@@ -43,8 +43,11 @@ app = FastAPI(
 # Allows a separately hosted frontend during development.
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=os.getenv("FRONTEND_ORIGINS", "*").split(","),
-    allow_credentials=False,
+    allow_origins=[
+        "http://localhost:5500",
+        "https://crop-stress-irrigation-priority-1.onrender.com"
+    ],
+    allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
