@@ -821,7 +821,15 @@ function displayHistory(records) {
         records.forEach(record => {
             const row = document.createElement("tr");
             const date = record.created_at
-                ? new Date(record.created_at).toLocaleString("en-IN")
+                ? new Date(record.created_at).toLocaleString("en-IN", {
+                    timeZone: "Asia/Kolkata",
+                    day: "2-digit",
+                    month: "short",
+                    year: "numeric",
+                    hour: "2-digit",
+                    minute: "2-digit",
+                    hour12: true
+                })
                 : "--";
 
             const cells = [

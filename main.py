@@ -10,6 +10,7 @@ import numpy as np
 import pandas as pd
 import requests
 
+from datetime import timezone
 from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
@@ -1101,7 +1102,9 @@ def get_history():
             if record.get("created_at"):
 
                 record["created_at"] = (
-                    record["created_at"].isoformat()
+                    record["created_at"]
+                    .replace(tzinfo=timezone.utc)
+                    .isoformat()
                 )
 
         return {
